@@ -311,9 +311,32 @@ if not data:
     doc_reminder.save()
         """
         server_script.save()
+        # NEW: delete reminders before the document is deleted
+        delete_name = f"Delete Reminder For {self.document_type}"
+        if frappe.db.exists("Server Script", delete_name):
+            frappe.delete_doc("Server Script", delete_name)
+
+        delete_script = frappe.new_doc("Server Script")
+        delete_script.name = delete_name
+        delete_script.script_type = "DocType Event"
+        delete_script.reference_doctype = self.document_type
+        delete_script.doctype_event = "Before Delete"
+        delete_script.script = """reminders = frappe.get_all("Workflow Reminder",
+    filters={"document_name": doc.name, "doctype_name": doc.doctype},
+    pluck="name")
+for r in reminders:
+    frappe.delete_doc("Workflow Reminder", r, ignore_permissions=True, force=True)
+"""
+        delete_script.save()
+    # if self.is_active and not self.reminder:
+    #     if frappe.db.exists("Server Script",f"Reminder For {self.document_type}"):
+    #         frappe.delete_doc("Server Script",f"Reminder For {self.document_type}")
+    
     if self.is_active and not self.reminder:
-        if frappe.db.exists("Server Script",f"Reminder For {self.document_type}"):
-            frappe.delete_doc("Server Script",f"Reminder For {self.document_type}")
+        # NEW: remove both scripts when reminder is unticked
+        for s in (f"Reminder For {self.document_type}", f"Delete Reminder For {self.document_type}"):
+            if frappe.db.exists("Server Script", s):
+                frappe.delete_doc("Server Script", s)
 
 def generate_client_script(document_type):
     return f"frappe.ui.form.on('{document_type}', " +"""{
