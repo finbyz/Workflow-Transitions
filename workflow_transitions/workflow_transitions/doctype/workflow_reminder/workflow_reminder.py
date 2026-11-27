@@ -4,8 +4,12 @@
 import frappe
 from frappe.model.document import Document
 from frappe.email.doctype.notification.notification import get_context
+from frappe.model.workflow import get_workflow_safe_globals
 import datetime
-from frappe.utils import now_datetime
+from frappe.utils import get_url_to_form, now_datetime, validate_email_address
+
+logger = frappe.logger("workflow_reminder")
+EXCLUDED_USERS = ("Administrator", "Guest")
 
 class WorkflowReminder(Document):
     def validate(self):
@@ -52,91 +56,136 @@ class WorkflowReminder(Document):
 
                 
 def send_reminder(data):
+    if data.notification_send:
+        return
+
     try:
-        # Fetch Active Workflow
-        workflow = frappe.get_value("Workflow", {"document_type": data.doctype_name, "is_active": 1}, "name")
-        if not workflow:
-            frappe.log_error("Active Workflow not found", "Workflow Reminder")
+        workflow_doc = get_active_workflow(data.doctype_name)
+        if not workflow_doc:
+            logger.info(f"No active workflow for {data.doctype_name}, skipping reminder {data.name}")
             return
 
-        workflow_doc = frappe.get_doc("Workflow", workflow)
-        current_state = data.workflow_state
-        next_roles = set()
+        doc = frappe.get_doc(data.doctype_name, data.document_name)
+        roles, users = get_next_action_users(workflow_doc, data.workflow_state, doc)
 
-        # Loop through transitions and find eligible next state(s) from current_state
-        for transition in workflow_doc.transitions:
-            if transition.state == current_state:
-                # Check condition if exists
-                if transition.condition:
-                    if not frappe.safe_eval(transition.condition, {"doc": frappe.get_doc(data.doctype_name, data.document_name)}):
-                        continue  # Skip this transition if condition fails
-                # If condition passed or not required, add role to notify
-                if transition.allowed:
-                    next_roles.add(transition.allowed)
+        if workflow_doc.get("send_email_as_project_condition"):
+            users = [user for user in users if check_project_permissions(user, doc)]
 
-        if not next_roles:
-            frappe.log_error(f"No valid next role found from state '{current_state}'", "Workflow Reminder")
+        if not users:
+            logger.warning(f"No users to remind for {data.doctype_name} {data.document_name} (roles: {', '.join(roles) or 'none'})")
             return
 
-        # Fetch users based on the role(s)
-        users = frappe.get_all("Has Role", 
-            filters={"role": ["in", list(next_roles)]}, 
-            fields=["parent"])  # 'parent' is the user
-        
-        user_list = []
-        doctype_data = frappe.get_doc(data.doctype_name, data.document_name)
-        
-        for row in users:
-            user_id = row.parent  # Get actual user ID string
-            if frappe.db.exists("User", user_id) and user_id != "Administrator":
-                if frappe.db.get_value("Workflow", {"document_type": data.doctype_name, "is_active": 1}, "send_email_as_project_condition") == 1:
-                    if check_project_permissions(user_id, doctype_data):
-                        user_list.append(user_id)
-                else:
-                    user_list.append(user_id)
-        
-        if not user_list:
-            frappe.log_error(f"No users found for roles: {next_roles}", "Workflow Reminder")
-            user_list = [row.parent for row in users]
-
-        if data.notification_send:
-            return  # Already sent
-
-        # Create Notification Logs and (Optional) Send Emails
-        user_list = list(set(user_list))
-        print(user_list)
-        for user in user_list:
-            if not user:
-                continue  # Skip this user if no email is found
-
-            # Create notification log
-            notification = frappe.new_doc("Notification Log")
-            notification.for_user = user  # Directly assign the user ID string
-            notification.type = "Alert"
-            notification.document_type = data.doctype_name
-            notification.document_name = data.document_name
-            notification.subject = data.description or f"Reminder for {data.document_name}"
-            notification.insert()
-
-            doc_url = f"{frappe.utils.get_url()}/app/{frappe.scrub(data.doctype_name)}/{data.document_name}"
-            # (Optional) Email sending
+        doc_url = get_url_to_form(data.doctype_name, data.document_name)
+        for user in users:
             email_body = f"""
             Dear {user},<br><br>
-            This is a reminder to take action on document **{data.document_name}** ({data.doctype_name}).<br>
-            This is a reminder to take action on document <a href="{doc_url}"><b>{data.document_name}</b></a>  ({data.doctype_name}).<br>
-            Current Workflow Stage: **{current_state}**<br>
+            This is a reminder to take action on document <a href="{doc_url}"><b>{data.document_name}</b></a> ({data.doctype_name}).<br>
+            Current Workflow Stage: <b>{data.workflow_state}</b><br>
             Please review and proceed as per the workflow process.<br>
             """
-            frappe.sendmail(
-                recipients=user,
-                subject="Workflow Reminder Alert",
-                message=email_body,
-                now=frappe.flags.in_test,
+            notify_user(
+                user,
+                data,
+                data.description or f"Reminder for {data.document_name}",
+                "Workflow Reminder Alert",
+                email_body,
             )
 
+    except Exception:
+        frappe.log_error(title="Workflow Reminder: failed to send reminder", reference_doctype="Workflow Reminder", reference_name=data.name)
+
+
+def get_active_workflow(doctype):
+    workflow = frappe.db.get_value("Workflow", {"document_type": doctype, "is_active": 1}, "name")
+    return frappe.get_doc("Workflow", workflow) if workflow else None
+
+
+def get_next_action_users(workflow_doc, current_state, doc):
+    """Return the roles and users that can act on `doc` from `current_state`.
+
+    Conditions are evaluated with the same globals Frappe's workflow uses. A condition
+    that refers to `frappe.session` is evaluated once per candidate user, because the
+    scheduler always runs as Administrator.
+    """
+    roles, users = set(), set()
+    for transition in workflow_doc.transitions:
+        if transition.state != current_state or not transition.allowed:
+            continue
+
+        candidates = get_role_users([transition.allowed])
+        if "session" in (transition.condition or ""):
+            allowed = [user for user in candidates if is_condition_met(transition.condition, doc, user)]
+        elif is_condition_met(transition.condition, doc):
+            allowed = candidates
+        else:
+            allowed = []
+
+        if allowed:
+            roles.add(transition.allowed)
+            users.update(allowed)
+
+    return sorted(roles), sorted(users)
+
+
+def is_condition_met(condition, doc, user=None):
+    if not condition:
+        return True
+
+    eval_globals = get_workflow_safe_globals()
+    if user:
+        eval_globals["frappe"]["session"] = frappe._dict(user=user)
+
+    try:
+        return bool(frappe.safe_eval(condition, eval_globals, {"doc": doc.as_dict()}))
     except Exception as e:
-        frappe.log_error(f"Failed to send reminder: {str(e)}", "Workflow Reminder")
-                
+        logger.warning(f"Could not evaluate workflow condition {condition!r} for {doc.doctype} {doc.name}: {e}")
+        return False
+
+
+def get_role_users(roles):
+    """Enabled users (not Administrator or Guest) that hold any of `roles`."""
+    if not roles:
+        return []
+
+    users = frappe.get_all(
+        "Has Role",
+        filters={"parenttype": "User", "role": ["in", list(roles)], "parent": ["not in", EXCLUDED_USERS]},
+        pluck="parent",
+        distinct=True,
+    )
+    if not users:
+        return []
+
+    return frappe.get_all("User", filters={"name": ["in", users], "enabled": 1}, pluck="name")
+
+
+def get_user_email(user):
+    email = frappe.db.get_value("User", user, "email")
+    return validate_email_address(email) if email else None
+
+
+def notify_user(user, data, notification_subject, email_subject, email_body):
+    notification = frappe.new_doc("Notification Log")
+    notification.for_user = user
+    notification.type = "Alert"
+    notification.document_type = data.doctype_name
+    notification.document_name = data.document_name
+    notification.subject = notification_subject
+    notification.insert()
+
+    email = get_user_email(user)
+    if not email:
+        logger.info(f"User {user} has no valid email, skipping reminder email")
+        return
+
+    frappe.sendmail(
+        recipients=email,
+        subject=email_subject,
+        message=email_body,
+        now=frappe.flags.in_test,
+    )
+
+
 def check_project_permissions(user, doc):
     all_documents = [doc] + doc.get_all_children()
     
@@ -255,7 +304,7 @@ def send_overdue_notification():
         overdue_reminders = frappe.get_all(
             "Workflow Reminder",
             fields=["name", "doctype_name", "document_name", "description", "overdue_shift_time","overdue_time","workflow_state"],
-            filters={"notification_send": 1,"overdue_shift_time": [">", 0]}
+            filters={"notification_send": 1, "overdue_notification_send": 0, "overdue_shift_time": [">", 0]}
         )
         for reminder in overdue_reminders:
             if reminder.overdue_time <= now_datetime() and frappe.db.get_value(reminder.doctype_name,reminder.document_name,"workflow_state") == reminder.workflow_state and frappe.db.get_value(reminder.doctype_name,reminder.document_name,"docstatus") == 0:
@@ -270,88 +319,29 @@ def send_overdue_notification():
         
 def send_overdue_email_reminder(data):
     try:
-        frappe.logger().info(f"[Reminder Debug] Triggered for: {data.name} | Doctype: {data.doctype_name} | Doc: {data.document_name} | Role: {data.role}")
+        logger.debug(f"Overdue reminder {data.name} for {data.doctype_name} {data.document_name}, role {data.role}")
 
-        workflow = frappe.get_value("Workflow", {"document_type": data.doctype_name, "is_active": 1}, "name")
-        if not workflow:
-            frappe.log_error("Active Workflow not found", "Workflow Reminder")
-            return
-
-        workflow_doc = frappe.get_doc("Workflow", workflow)
-        current_state = data.workflow_state
-        next_roles = set()
-
-        # Find roles responsible for next actions
-        for transition in workflow_doc.transitions:
-            if transition.state == current_state:
-                if transition.condition:
-                    try:
-                        if not frappe.safe_eval(transition.condition, {"doc": frappe.get_doc(data.doctype_name, data.document_name)}):
-                            continue
-                    except Exception as eval_err:
-                        frappe.log_error(f"Error evaluating condition: {transition.condition} — {str(eval_err)}", "Workflow Reminder")
-                        continue
-                if transition.allowed:
-                    next_roles.add(transition.allowed)
-
-        role_list = ", ".join(next_roles)
-
-        # Fetch valid users for next roles
-        users_with_next_roles = frappe.get_all(
-            "Has Role",
-            filters={"role": ["in", list(next_roles)]},
-            fields=["parent"]
-        )
-
-        valid_users = set()
-        for user in users_with_next_roles:
-            if not frappe.db.exists("User", user.parent):
-                # frappe.log_error(f"[Reminder Debug] Skipping invalid user: {user.parent} (User not found)", "Workflow Reminder")
-                continue
-
-            user_doc = frappe.get_doc("User", user.parent)
-            if user_doc.enabled and user_doc.user_type == "System User" and user_doc.email and user_doc != "Administrator":
-                valid_users.add(user_doc.email)
-
-        users_list_html = "<br>".join(valid_users)
-
-        # 🔸 Fetch users based on `data.role` (used for sending notifications)
         if not data.role:
-            frappe.log_error("Missing `data.role` in Workflow Reminder", "Workflow Reminder")
+            logger.warning(f"Workflow Reminder {data.name} has no role, skipping overdue reminder")
             return
 
-        users = frappe.get_all(
-            "Has Role",
-            filters={"role": data.role},
-            fields=["parent"]
-        )
-
-        if not users:
-            frappe.log_error(f"No users found for role: {data.role}", "Workflow Reminder")
+        workflow_doc = get_active_workflow(data.doctype_name)
+        if not workflow_doc:
+            logger.info(f"No active workflow for {data.doctype_name}, skipping overdue reminder {data.name}")
             return
 
-        base_url = frappe.utils.get_url()
-        doc_link = f"{base_url}/app/{data.doctype_name.lower().replace(' ', '-')}/{data.document_name}"
+        doc = frappe.get_doc(data.doctype_name, data.document_name)
+        next_roles, next_users = get_next_action_users(workflow_doc, data.workflow_state, doc)
+        role_list = ", ".join(next_roles)
+        users_list_html = "<br>".join(filter(None, (get_user_email(user) for user in next_users)))
 
-        for user in users:
-            if not user.parent or not frappe.db.exists("User", user.parent):
-                frappe.log_error(f"[Reminder Debug] Skipping notification: Invalid or missing user {user.parent}", "Workflow Reminder")
-                continue
-            
-            if user.parent == "Administrator":
-                frappe.log_error("[Reminder Debug] Skipping Administrator", "Workflow Reminder")
-                continue
+        recipients = get_role_users([data.role])
+        if not recipients:
+            logger.warning(f"No users found for role {data.role}, skipping overdue reminder {data.name}")
+            return
 
-            # Create notification log
-            notification = frappe.new_doc("Notification Log")
-            notification.for_user = user.parent
-            notification.type = "Alert"
-            notification.document_type = data.doctype_name
-            notification.document_name = data.document_name
-            notification.subject = f"Overdue Reminder for {data.document_name}"
-            notification.insert()
-
-            # Compose and send email
+        doc_link = get_url_to_form(data.doctype_name, data.document_name)
+        for user in recipients:
             email_body = f"""
             Dear User,<br><br>
             The following document has been delayed for more than the expected time:<br>
@@ -365,12 +355,13 @@ def send_overdue_email_reminder(data):
             Thank you and have a nice day.
             """
 
-            frappe.sendmail(
-                recipients=user.parent,
-                subject="Workflow Overdue Reminder Alert",
-                message=email_body,
-                now=frappe.flags.in_test,
+            notify_user(
+                user,
+                data,
+                f"Overdue Reminder for {data.document_name}",
+                "Workflow Overdue Reminder Alert",
+                email_body,
             )
 
-    except Exception as e:
-        frappe.log_error(f"Failed to send overdue reminder: {str(e)}", "Workflow Reminder")
+    except Exception:
+        frappe.log_error(title="Workflow Reminder: failed to send overdue reminder", reference_doctype="Workflow Reminder", reference_name=data.name)
