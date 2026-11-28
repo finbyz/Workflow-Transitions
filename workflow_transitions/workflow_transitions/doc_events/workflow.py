@@ -164,7 +164,7 @@ def update_userdetail_workflow(doc, method=None):
     if allowed_roles:
         users_with_roles = frappe.get_all(
             "Has Role",
-            filters={"role": ["in", allowed_roles]},
+            filters={"role": ["in", allowed_roles], "parenttype": "User"},
             fields=["parent as user", "role"]
         )
 
