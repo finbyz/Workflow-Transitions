@@ -148,7 +148,8 @@ doc_events = {
 
 scheduler_events = {
 	"cron":{
-		"* * * * *": [
+		# Every 4 minutes (was every minute)
+		"*/4 * * * *": [
 			"workflow_transitions.workflow_transitions.doctype.workflow_reminder.workflow_reminder.send_notification",
 			"workflow_transitions.workflow_transitions.doctype.workflow_reminder.workflow_reminder.send_overdue_notification",
 		]
