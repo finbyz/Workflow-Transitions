@@ -255,7 +255,9 @@ def send_overdue_notification():
         overdue_reminders = frappe.get_all(
             "Workflow Reminder",
             fields=["name", "doctype_name", "document_name", "description", "overdue_shift_time","overdue_time","workflow_state"],
-            filters={"notification_send": 1,"overdue_shift_time": [">", 0]}
+            # overdue_notification_send = 0: without it, an overdue reminder was sent again
+            # every minute for as long as the document stayed in the same state
+            filters={"notification_send": 1, "overdue_notification_send": 0, "overdue_shift_time": [">", 0]}
         )
         for reminder in overdue_reminders:
             if reminder.overdue_time <= now_datetime() and frappe.db.get_value(reminder.doctype_name,reminder.document_name,"workflow_state") == reminder.workflow_state and frappe.db.get_value(reminder.doctype_name,reminder.document_name,"docstatus") == 0:
