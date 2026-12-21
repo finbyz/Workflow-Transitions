@@ -1,14 +1,23 @@
 app_name = "workflow_transitions"
 app_title = "Workflow Transitions"
-app_publisher = "info@finbyz.tech"
-app_description = "Track the transitions of your document"
+app_publisher = "FinByz Tech Pvt Ltd"
+app_description = "Workflow history, time in state, reminders and emails for Frappe and ERPNext workflows"
 app_email = "info@finbyz.tech"
-app_license = "mit"
+app_license = "gpl-3.0"
 
 # Apps
 # ------------------
 
 # required_apps = []
+
+add_to_apps_screen = [
+	{
+		"name": "workflow_transitions",
+		"logo": "/assets/workflow_transitions/images/workflow_transitions-logo.svg",
+		"title": "Workflow Transitions",
+		"route": "/app/workflow",
+	}
+]
 
 # Each item in the list will be shown as an app in the apps page
 # add_to_apps_screen = [

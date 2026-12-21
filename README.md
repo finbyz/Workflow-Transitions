@@ -24,7 +24,7 @@ Workflow Transitions adds a history, a time clock and reminder emails to the sta
 - **State Change**: one record per document with its full state history.
 - **Document Shift**: working hours for a DocType: start and end of the day, break start and end, overdue time in hours, the role to remind, and Shift Detail rows that set the allowed time, with an optional condition.
 - **Workflow Reminder**: created when a document enters a state. It stores the entry time, the target time and the overdue time, counted in working hours only, skipping the break and dates found in the Holiday list.
-- **Workflow Email**: per DocType, send an email when a document reaches chosen workflow states, to named users or to roles, with a Jinja message and an optional PDF of a print format.
+- **Workflow Email**: per DocType, send an email when a document reaches chosen workflow states, to named users or to roles, with a Jinja message and an optional PDF of a print format. When the new state is Approved, the document's creator is mailed too.
 
 ### Automation
 

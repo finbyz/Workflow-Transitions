@@ -104,7 +104,6 @@ def send_reminder(data):
 
         # Create Notification Logs and (Optional) Send Emails
         user_list = list(set(user_list))
-        print(user_list)
         for user in user_list:
             if not user:
                 continue  # Skip this user if no email is found
