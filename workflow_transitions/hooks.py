@@ -1,9 +1,9 @@
 app_name = "workflow_transitions"
 app_title = "Workflow Transitions"
-app_publisher = "info@finbyz.tech"
+app_publisher = "FinByz Tech Pvt Ltd"
 app_description = "Track the transitions of your document"
 app_email = "info@finbyz.tech"
-app_license = "mit"
+app_license = "gpl-3.0"
 
 # Apps
 # ------------------

@@ -83,6 +83,7 @@ function filterTransitionsByConditions(transitions, doc) {
 }
 
 function initializeJsPlumb(transitions) {
+    if (typeof jsPlumb === "undefined") return;
     jsPlumb.ready(function() {
         jsPlumb.reset();
         
