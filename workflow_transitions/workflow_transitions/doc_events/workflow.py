@@ -275,19 +275,19 @@ update_userdetail_workflow(doc)
 
         if frappe.db.exists("Server Script",f"Track State Transition For {self.document_type}"):
             frappe.delete_doc("Server Script",f"Track State Transition For {self.document_type}")
-        if frappe.db.exists("Server Script", f"Before insert for {self.document_type}"):
-            frappe.delete_doc("Server Script", f"Before insert for {self.document_type}")
+        for script_name in (
+            f"Before insert for {self.document_type}",
+            f"Before Validate for {self.document_type}",
+            f"Add Approvers Before Validate for {self.document_type}",
+        ):
+            if frappe.db.exists("Server Script", script_name):
+                frappe.delete_doc("Server Script", script_name)
         if frappe.db.exists("Client Script", client_script_name):
             frappe.delete_doc("Client Script", client_script_name)
-        if frappe.db.exists("Custom Field",{"dt":self.document_type},{"fieldname":"workflow_progress"}):
-            frappe.db.delete("Custom Field", {"dt": self.document_type,"fieldname": "workflow_progress"})
-        if frappe.db.exists("Custom Field",{"dt":self.document_type},{"fieldname":"state_change"}):
-            frappe.db.delete("Custom Field", {"dt": self.document_type,"fieldname": "state_change"})
-        if frappe.db.exists("Custom Field",{"dt":self.document_type},{"fieldname":"userdetail_workflow"}):
-            frappe.db.delete("Custom Field", {"dt": self.document_type,"fieldname": "userdetail_workflow"})
-        if frappe.db.exists("Custom Field",{"dt":self.document_type},{"fieldname":"custom_html"}):
-            frappe.db.delete("Custom Field", {"dt": self.document_type,"fieldname": "custom_html"})
-    
+        for fieldname in ("workflow_progress", "custom_html", "state_change", "userdetail_workflow"):
+            frappe.db.delete("Custom Field", {"dt": self.document_type, "fieldname": fieldname})
+        frappe.clear_cache(doctype=self.document_type)
+
         # for reminder section
     if self.is_active and self.reminder:
         if frappe.db.exists("Server Script",f"Reminder For {self.document_type}"):
@@ -404,6 +404,7 @@ function filterTransitionsByConditions(transitions, doc) {
 }
 
 function initializeJsPlumb(transitions) {
+    if (typeof jsPlumb === "undefined") return;
     jsPlumb.ready(function() {
         jsPlumb.reset();
         
@@ -642,24 +643,24 @@ function injectWorkflowCSS() {
 
 @frappe.whitelist()
 def get_workflow_fields(doc):
-    data = frappe.db.sql(f"""
+    data = frappe.db.sql("""
     select w.name as workflow_name, wds.state, wds.allow_edit
     from `tabWorkflow` as w
     join `tabWorkflow Document State` as wds on w.name = wds.parent
-    where w.document_type = '{doc}' and w.is_active = 1
+    where w.document_type = %s and w.is_active = 1
     order by wds.idx
-    """, as_dict=True)
+    """, (doc,), as_dict=True)
     return data
 
 @frappe.whitelist()
 def get_workflow_transitions(doc):
-    transitions = frappe.db.sql(f"""
+    transitions = frappe.db.sql("""
         SELECT w.name AS workflow_name, wds.state, wds.next_state, wds.allowed, wds.condition
         FROM `tabWorkflow` AS w
         JOIN `tabWorkflow Transition` AS wds ON w.name = wds.parent
-        WHERE w.document_type = '{doc}' AND w.is_active = 1
+        WHERE w.document_type = %s AND w.is_active = 1
         ORDER BY wds.idx
-    """, as_dict=True)
+    """, (doc,), as_dict=True)
     
     return transitions
     

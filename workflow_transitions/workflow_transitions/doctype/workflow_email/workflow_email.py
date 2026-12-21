@@ -152,9 +152,9 @@ else:
 				
 				# Role based
 				if workflow_email.get("based_on") == "Role Based":
-					roles = workflow_email.get("roles") or []
+					roles = workflow_email.get("roles") or wf.get("role") or []
 					if isinstance(roles, str):
-						roles = [r.strip() for r in roles.split("\\n") if r.strip()]
+						roles = [r.strip() for r in roles.replace(",", "\\n").split("\\n") if r.strip()]
 					
 					if roles:
 						users = frappe.get_all(
@@ -253,7 +253,7 @@ else:
 	return script
 
 
-@frappe.whitelist(allow_guest=True)
+@frappe.whitelist()
 def enqueue_workflow_email(workflow_email, workflow, doc, recipients,new_workflow_state):
 	"""
 	Enqueue email sending to background job to prevent request timeout
@@ -304,7 +304,6 @@ def send_email(workflow_email_name, workflow_state, doctype, docname, recipients
 			frappe.throw("Email message template is empty")
 			
 		message = frappe.render_template(workflow_email.message, {"doc": doc,"new_workflow_state":new_workflow_state})
-		frappe.log_error("new_workflow_state in email method",new_workflow_state)
 		
 		frappe.logger().debug(f"✓ Message rendered successfully. Length: {len(message)}")
 	except Exception as e:
