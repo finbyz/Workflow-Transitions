@@ -244,3 +244,14 @@ scheduler_events = {
 fixtures = [
     {"dt": "Custom Field", "filters": [["module", "in", "Workflow Transitions"]]},
 ]
+
+
+# Apps screen tile (added Dec 2026, FinByz logo set)
+add_to_apps_screen = [
+	{
+		"name": "workflow_transitions",
+		"logo": "/assets/workflow_transitions/images/workflow_transitions-logo.svg",
+		"title": "Workflow Transitions",
+		"route": "/app",
+	}
+]
